@@ -1,0 +1,39 @@
+name: ADAO2 monitor
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"   # 실행 중이면 대기열에 1개만 쌓였다가, 이전 실행이 끝나면 바로 이어서 시작
+  workflow_dispatch: {}
+
+concurrency:
+  group: adao2-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: adao2-state-${{ github.run_id }}
+          restore-keys: adao2-state-
+
+      - name: Run monitor (~5h45m)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MIN_SELL: ${{ vars.MIN_SELL || '15' }}
+          RUN_SECONDS: "20700"
+        run: python3 monitor.py
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: adao2-state-${{ github.run_id }}
