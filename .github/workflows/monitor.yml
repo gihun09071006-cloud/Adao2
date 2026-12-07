@@ -16,6 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check Telegram settings (값은 출력하지 않음)
+        env:
+          HAS_SECRET_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN != '' }}
+          HAS_SECRET_CHAT: ${{ secrets.TELEGRAM_CHAT_ID != '' }}
+          HAS_VAR_TOKEN: ${{ vars.TELEGRAM_BOT_TOKEN != '' }}
+          HAS_VAR_CHAT: ${{ vars.TELEGRAM_CHAT_ID != '' }}
+        run: |
+          echo "Repository secret TELEGRAM_BOT_TOKEN: $HAS_SECRET_TOKEN"
+          echo "Repository secret TELEGRAM_CHAT_ID:   $HAS_SECRET_CHAT"
+          if [ "$HAS_VAR_TOKEN" = "true" ] || [ "$HAS_VAR_CHAT" = "true" ]; then
+            echo "::error::토큰/ID가 'Variables' 탭에 등록되어 있습니다. 'Secrets' 탭의 'New repository secret'으로 옮겨서 다시 등록하세요 (Variables 쪽은 삭제)."
+            exit 1
+          fi
+          if [ "$HAS_SECRET_TOKEN" != "true" ] || [ "$HAS_SECRET_CHAT" != "true" ]; then
+            echo "::error::Repository secret이 없습니다. Settings → Secrets and variables → Actions → Secrets 탭 → 'Repository secrets' 구역의 'New repository secret'으로 TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID 를 정확한 이름으로 등록하세요. (Environment secrets / Codespaces / Dependabot 에 넣으면 안 됩니다)"
+            exit 1
+          fi
+
       - name: Restore state
         uses: actions/cache/restore@v4
         with:
