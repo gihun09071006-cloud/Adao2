@@ -29,6 +29,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MIN_SELL: ${{ vars.MIN_SELL || '15' }}
           RUN_SECONDS: "20700"
+          REQUIRE_TELEGRAM: "1"
         run: python3 monitor.py
 
       - name: Save state

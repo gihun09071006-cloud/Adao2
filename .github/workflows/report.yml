@@ -1,0 +1,20 @@
+name: ADAO2 24h report (지금 바로 받기)
+
+# 매일 09:00 KST 리포트는 'ADAO2 monitor' 가 자동으로 보냅니다.
+# 이 워크플로는 리포트를 지금 바로 한 번 받아보고 싶을 때 수동 실행용입니다.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Send report
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MIN_SELL: ${{ vars.MIN_SELL || '15' }}
+          REQUIRE_TELEGRAM: "1"
+        run: python3 report.py

@@ -1,175 +1,33 @@
 #!/usr/bin/env python3
 """ADAO2 (Anubis Chain) monitor -> Telegram.
 
-1) Large-sell alert: someone sells >= MIN_SELL ADAO2 on the DEX pair.
-   Message: amount sold, TXID, seller wallet.
+1) Large-sell alert: someone sells >= MIN_SELL ADAO2 on the DEX pair
+   (amount sold, TXID, seller wallet).
 2) Sell-fee alert: the token's dynamic sell fee changes.
+3) Daily 24h report at 09:00 KST (see report.py).
 
-Reads the chain directly over JSON-RPC (no third-party API), Python stdlib only.
+Reads the chain directly over JSON-RPC; Python stdlib only.
 """
-import json
-import os
+import datetime
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections import defaultdict
 
+import common as c
+import report
 
-def _load_dotenv(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
-    try:
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-    except OSError:
-        pass
-
-
-_load_dotenv()
-
-
-def env(name, default=None):
-    v = os.environ.get(name)
-    return v if v not in (None, "") else default
-
-
-RPC_URL = env("RPC_URL", "https://rpc.anubispace.org")
-EXPLORER = env("EXPLORER_URL", "https://browser.anubispace.org").rstrip("/")
-TOKEN = env("TOKEN_ADDRESS", "0x7a242e5815c9b406dab597388f33c83bb0caa79e").lower()
-PAIR = env("PAIR_ADDRESS", "0xb49e0c3685d9c0a4e4fdf1f56cf567de77b73a0f").lower()
-SYMBOL = env("TOKEN_SYMBOL", "ADAO2")
-DECIMALS = int(env("TOKEN_DECIMALS", "9"))
-MIN_SELL = float(env("MIN_SELL", "15"))
-POLL_SECONDS = float(env("POLL_SECONDS", "4"))
-RUN_SECONDS = float(env("RUN_SECONDS", "0"))  # 0 = run forever
-MAX_CATCHUP_BLOCKS = int(env("MAX_CATCHUP_BLOCKS", "3600"))  # ~1 hour (1s blocks)
-CHUNK = int(env("LOG_CHUNK", "500"))
-STATE_FILE = env("STATE_FILE", "state.json")
-TG_TOKEN = env("TELEGRAM_BOT_TOKEN")
-TG_CHAT = env("TELEGRAM_CHAT_ID")
-DRY_RUN = env("DRY_RUN", "0") == "1" or not (TG_TOKEN and TG_CHAT)
-
-# Token contract internals (implementation is unverified; found by probing):
-#   0x41744dd4() -> sell fee numerator, 0xaaf5eb68() -> fee denominator (100000)
-#   Verified against real sells: fee 25000/100000 = 25% matches on-chain tax.
-SEL_SELL_FEE = env("SELL_FEE_SELECTOR", "0x41744dd4")
-SEL_FEE_DENOM = env("FEE_DENOM_SELECTOR", "0xaaf5eb68")
-
-# Addresses that move tokens into the pair as part of the tax mechanism, not sellers.
-EXCLUDE = {
-    a.strip().lower()
-    for a in env(
-        "EXCLUDE_ADDRESSES",
-        "0xea6791324dab986c21e1b70cc7e6db5bde0ba827,"  # token's internal LP helper
-        "0x3cbabf0271c2a0799b0a9b7f3db246033d43f036,"  # fee wallet
-        "0x0000000000000000000000000000000000000000",
-    ).split(",")
-    if a.strip()
-}
-EXCLUDE |= {PAIR, TOKEN}
-
-TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-SWAP_V2 = "0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822"
-
-
-def log(*a):
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
-
-
-_rpc_id = 0
-
-
-def rpc(method, params, retries=4):
-    global _rpc_id
-    _rpc_id += 1
-    body = json.dumps({"jsonrpc": "2.0", "id": _rpc_id, "method": method, "params": params}).encode()
-    for i in range(retries):
-        try:
-            req = urllib.request.Request(RPC_URL, body, {"content-type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                d = json.load(r)
-            if "error" in d:
-                raise RuntimeError(d["error"])
-            return d["result"]
-        except Exception as e:  # noqa: BLE001
-            if i == retries - 1:
-                raise
-            log("rpc retry", method, e)
-            time.sleep(2 * (i + 1))
-
-
-def addr(topic):
-    return "0x" + topic[-40:].lower()
-
-
-def fmt_amount(raw):
-    v = raw / 10**DECIMALS
-    return f"{v:,.4f}".rstrip("0").rstrip(".")
-
-
-def get_fee():
-    num = int(rpc("eth_call", [{"to": TOKEN, "data": SEL_SELL_FEE}, "latest"]), 16)
-    den = int(rpc("eth_call", [{"to": TOKEN, "data": SEL_FEE_DENOM}, "latest"]), 16) or 100000
-    return num, den
-
-
-def pct(num, den):
-    return f"{num * 100 / den:.3f}".rstrip("0").rstrip(".") + "%"
-
-
-def telegram(text):
-    if DRY_RUN:
-        log("[DRY_RUN telegram]\n" + text)
-        return
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode(
-        {"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"}
-    ).encode()
-    for i in range(4):
-        try:
-            with urllib.request.urlopen(url, data, timeout=20) as r:
-                r.read()
-            return
-        except urllib.error.HTTPError as e:
-            body = e.read().decode(errors="replace")
-            log("telegram error", e.code, body)
-            if e.code == 429:
-                try:
-                    time.sleep(json.loads(body)["parameters"]["retry_after"] + 1)
-                    continue
-                except Exception:  # noqa: BLE001
-                    pass
-            if 400 <= e.code < 500:
-                return
-        except Exception as e:  # noqa: BLE001
-            log("telegram error", e)
-        time.sleep(2 * (i + 1))
-
-
-def load_state():
-    try:
-        with open(STATE_FILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def save_state(st):
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f)
-    os.replace(tmp, STATE_FILE)
+POLL_SECONDS = float(c.env("POLL_SECONDS", "4"))
+RUN_SECONDS = float(c.env("RUN_SECONDS", "0"))  # 0 = run forever
+MAX_CATCHUP_BLOCKS = int(c.env("MAX_CATCHUP_BLOCKS", "3600"))  # ~1 hour (1s blocks)
+CHUNK = int(c.env("LOG_CHUNK", "500"))
+DAILY_REPORT = c.env("DAILY_REPORT", "1") == "1"
 
 
 def find_sells(from_block, to_block):
     """Return list of (tx_hash, seller_wallet, gross_raw_amount, block)."""
-    logs = rpc(
+    logs = c.rpc(
         "eth_getLogs",
-        [{"address": [TOKEN, PAIR], "topics": [[TRANSFER, SWAP_V2]],
+        [{"address": [c.TOKEN, c.PAIR], "topics": [[c.TRANSFER, c.SWAP_V2]],
           "fromBlock": hex(from_block), "toBlock": hex(to_block)}],
     )
     txs = defaultdict(lambda: {"transfers": [], "sell": False, "block": 0})
@@ -177,13 +35,12 @@ def find_sells(from_block, to_block):
         t = txs[lg["transactionHash"]]
         t["block"] = int(lg["blockNumber"], 16)
         src = lg["address"].lower()
-        if src == PAIR and lg["topics"][0] == SWAP_V2:
-            data = lg["data"][2:]
-            amount0_in = int(data[0:64], 16)  # token0 == ADAO2
-            if amount0_in > 0:
+        if src == c.PAIR and lg["topics"][0] == c.SWAP_V2:
+            if int(lg["data"][2:66], 16) > 0:  # amount0In (token0 == ADAO2)
                 t["sell"] = True
-        elif src == TOKEN and lg["topics"][0] == TRANSFER and len(lg["topics"]) == 3:
-            t["transfers"].append((addr(lg["topics"][1]), addr(lg["topics"][2]), int(lg["data"], 16)))
+        elif src == c.TOKEN and lg["topics"][0] == c.TRANSFER and len(lg["topics"]) == 3:
+            t["transfers"].append((c.topic_addr(lg["topics"][1]), c.topic_addr(lg["topics"][2]),
+                                   int(lg["data"], 16)))
 
     out = []
     for h, t in txs.items():
@@ -193,17 +50,15 @@ def find_sells(from_block, to_block):
         outgoing = defaultdict(int)
         for f, to, v in t["transfers"]:
             outgoing[f] += v
-            if to == PAIR and f not in EXCLUDE:
+            if to == c.PAIR and f not in c.EXCLUDE:
                 to_pair[f] += v
-        if not to_pair:
-            continue
         signer = None
         for src in to_pair:
-            gross = outgoing[src]  # amount sent incl. tax (what the seller actually sold)
-            if gross < MIN_SELL * 10**DECIMALS:
+            gross = outgoing[src]  # amount sent incl. tax = what the seller actually sold
+            if gross < c.MIN_SELL * 10**c.DECIMALS:
                 continue
             if signer is None:
-                tx = rpc("eth_getTransactionByHash", [h])
+                tx = c.rpc("eth_getTransactionByHash", [h])
                 signer = (tx or {}).get("from", src).lower()
             out.append((h, signer, gross, t["block"]))
     return out
@@ -211,88 +66,116 @@ def find_sells(from_block, to_block):
 
 def sell_message(h, wallet, gross, fee_txt):
     return (
-        f"🚨 <b>{SYMBOL} 대량 매도 감지</b>\n\n"
-        f"판매수량: <b>{fmt_amount(gross)} {SYMBOL}</b>\n"
-        f"TXID: <a href=\"{EXPLORER}/tx/{h}\">{h}</a>\n"
-        f"매도 지갑주소: <a href=\"{EXPLORER}/address/{wallet}\">{wallet}</a>\n\n"
+        f"🚨 <b>{c.SYMBOL} 대량 매도 감지</b>\n\n"
+        f"판매수량: <b>{c.fmt_amount(gross)} {c.SYMBOL}</b>\n"
+        f"TXID: <a href=\"{c.EXPLORER}/tx/{h}\">{h}</a>\n"
+        f"매도 지갑주소: <a href=\"{c.EXPLORER}/address/{wallet}\">{wallet}</a>\n\n"
         f"현재 판매수수료: {fee_txt}"
     )
 
 
+def fee_message(old_num, old_den, num, den, note=""):
+    old = old_num * 100 / old_den
+    new = num * 100 / den
+    arrow = "🔺" if new > old else "🔻"
+    return (f"{arrow} <b>{c.SYMBOL} 판매수수료 변동</b>\n\n"
+            f"{c.pct(old_num, old_den)} → <b>{c.pct(num, den)}</b> ({new - old:+.3g}%p)" + note)
+
+
+def maybe_daily_report(st):
+    """Send the 24h report once per day after REPORT_HOUR KST (catches up if we were offline)."""
+    if not DAILY_REPORT:
+        return
+    start_ts, end_ts = report.latest_window()
+    key = datetime.datetime.fromtimestamp(end_ts, report.KST).strftime("%Y-%m-%d")
+    if st.get("last_report") == key:
+        return
+    if time.time() < end_ts + 60:  # give the chain a minute past the boundary
+        return
+    if time.time() - st.get("report_attempt", 0) < 300:
+        return
+    st["report_attempt"] = time.time()
+    c.log("building daily report", key)
+    text = report.make_report(start_ts, end_ts)
+    if c.telegram(text):
+        st["last_report"] = key
+        c.log("daily report sent", key)
+
+
 def main():
-    st = load_state()
-    latest = int(rpc("eth_blockNumber", []), 16)
+    c.require_telegram()
+    st = c.load_state()
+    latest = c.block_number()
     last = st.get("last_block")
     if last is None or latest - last > MAX_CATCHUP_BLOCKS:
         if last is not None:
-            log(f"state is {latest - last} blocks old; skipping to recent blocks")
+            c.log(f"state is {latest - last} blocks old; skipping to recent blocks")
         last = latest - 30
 
-    num, den = get_fee()
+    num, den = c.get_fee()
     if st.get("fee_num") is None:
-        telegram(f"✅ <b>{SYMBOL} 모니터 시작</b>\n현재 판매수수료: <b>{pct(num, den)}</b>\n"
-                 f"알림 기준: {MIN_SELL:g} {SYMBOL} 이상 매도")
+        ok = c.telegram(
+            f"✅ <b>{c.SYMBOL} 모니터 시작</b>\n\n"
+            f"현재 판매수수료: <b>{c.pct(num, den)}</b>\n"
+            f"대량매도 알림 기준: {c.MIN_SELL:g} {c.SYMBOL} 이상\n"
+            f"24시간 리포트: 매일 {report.REPORT_HOUR:02d}:00 (KST)"
+        )
+        if not ok:
+            raise SystemExit("❌ 텔레그램 전송 실패: TELEGRAM_CHAT_ID 가 맞는지, 봇에게 먼저 아무 메시지나 보냈는지 확인하세요.")
     elif (st["fee_num"], st.get("fee_den", den)) != (num, den):
-        old = st["fee_num"] * 100 / st.get("fee_den", den)
-        new = num * 100 / den
-        arrow = "🔺" if new > old else "🔻"
-        telegram(f"{arrow} <b>{SYMBOL} 판매수수료 변동</b>\n\n"
-                 f"{pct(st['fee_num'], st.get('fee_den', den))} → <b>{pct(num, den)}</b> "
-                 f"({new - old:+.3g}%p)\n(모니터가 꺼져있던 동안 변경됨)")
+        c.telegram(fee_message(st["fee_num"], st.get("fee_den", den), num, den, "\n(모니터 교대 중 변경됨)"))
     st.update(fee_num=num, fee_den=den, last_block=last)
-    save_state(st)
-    log(f"start block={last} fee={pct(num, den)} min_sell={MIN_SELL} dry_run={DRY_RUN}")
+    c.save_state(st)
+    c.log(f"start block={last} fee={c.pct(num, den)} min_sell={c.MIN_SELL} dry_run={c.DRY_RUN}")
 
     started = time.time()
     seen = set(st.get("seen", []))
     while RUN_SECONDS <= 0 or time.time() - started < RUN_SECONDS:
         try:
-            # --- fee check ---
-            num, den = get_fee()
+            num, den = c.get_fee()
             if (num, den) != (st["fee_num"], st["fee_den"]):
-                old = st["fee_num"] * 100 / st["fee_den"]
-                new = num * 100 / den
-                arrow = "🔺" if new > old else "🔻"
-                telegram(f"{arrow} <b>{SYMBOL} 판매수수료 변동</b>\n\n"
-                         f"{pct(st['fee_num'], st['fee_den'])} → <b>{pct(num, den)}</b> ({new - old:+.3g}%p)")
-                log("fee change", st["fee_num"], "->", num)
+                c.telegram(fee_message(st["fee_num"], st["fee_den"], num, den))
+                c.log("fee change", st["fee_num"], "->", num)
                 st.update(fee_num=num, fee_den=den)
 
-            # --- sells ---
-            latest = int(rpc("eth_blockNumber", []), 16)
+            latest = c.block_number()
             while st["last_block"] < latest:
                 frm = st["last_block"] + 1
                 to = min(latest, frm + CHUNK - 1)
-                for h, wallet, gross, blk in find_sells(frm, to):
+                for h, wallet, gross, _blk in find_sells(frm, to):
                     if h in seen:
                         continue
                     seen.add(h)
-                    log("big sell", h, wallet, fmt_amount(gross))
-                    telegram(sell_message(h, wallet, gross, pct(st["fee_num"], st["fee_den"])))
+                    c.log("big sell", h, wallet, c.fmt_amount(gross))
+                    c.telegram(sell_message(h, wallet, gross, c.pct(st["fee_num"], st["fee_den"])))
                 st["last_block"] = to
-            st["seen"] = list(seen)[-200:]
+            st["seen"] = list(seen)[-300:]
             seen = set(st["seen"])
-            save_state(st)
+            c.save_state(st)
+
+            maybe_daily_report(st)
+            c.save_state(st)
         except Exception as e:  # noqa: BLE001
-            log("loop error", repr(e))
+            c.log("loop error", repr(e))
             time.sleep(10)
         time.sleep(POLL_SECONDS)
-    log("RUN_SECONDS reached, exiting")
+    c.log("RUN_SECONDS reached, exiting")
+
+
+def selftest(n_blocks):
+    num, den = c.get_fee()
+    print("current sell fee:", c.pct(num, den))
+    latest = c.block_number()
+    b = latest - n_blocks
+    while b < latest:
+        for h, w, g, _ in find_sells(b + 1, min(latest, b + CHUNK)):
+            print(sell_message(h, w, g, c.pct(num, den)), "\n---")
+        b += CHUNK
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "test":
-        # quick self-test: scan the last N blocks and print what would be sent
-        os.environ["DRY_RUN"] = "1"
-        DRY_RUN = True
-        n = int(sys.argv[2]) if len(sys.argv) > 2 else 3000
-        latest = int(rpc("eth_blockNumber", []), 16)
-        num, den = get_fee()
-        print("current sell fee:", pct(num, den))
-        b = latest - n
-        while b < latest:
-            for h, w, g, blk in find_sells(b + 1, min(latest, b + CHUNK)):
-                print(sell_message(h, w, g, pct(num, den)), "\n---")
-            b += CHUNK
-        sys.exit(0)
-    main()
+        c.DRY_RUN = True
+        selftest(int(sys.argv[2]) if len(sys.argv) > 2 else 3000)
+    else:
+        main()
