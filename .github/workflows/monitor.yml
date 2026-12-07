@@ -33,7 +33,7 @@ jobs:
         run: python3 monitor.py
 
       - name: Save state
-        if: always()
+        if: always() && hashFiles('state.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state.json
