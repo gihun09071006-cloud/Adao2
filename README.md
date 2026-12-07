@@ -4,7 +4,7 @@
 
 ## 알림 종류
 
-**1. 대량 매도 알림**: 누군가 DEX에서 **15개 이상** 매도하면 아래처럼 알림이 옵니다.
+**1. 대량 매도 알림**: 누군가 DEX에서 **16개 이상** 매도하면 아래처럼 알림이 옵니다.
 ```
 🚨 ADAO2 대량 매도 감지
 판매수량: 15 ADAO2
@@ -83,7 +83,7 @@ ave.ai나 코인게코는 거쳐서 오는 데이터라 지연이 있고, 코인
 3. GitHub 저장소 → **Settings → Secrets and variables → Actions → New repository secret**
    - `TELEGRAM_BOT_TOKEN` = 봇 토큰
    - `TELEGRAM_CHAT_ID` = Chat ID
-   - (선택) **Variables** 탭에서 `MIN_SELL` = 알림 기준 수량 (기본 15)
+   - (선택) **Variables** 탭에서 `MIN_SELL` = 알림 기준 수량 (기본 16)
 4. **Actions** 탭 → 왼쪽 `ADAO2 monitor` → **Run workflow** 를 누릅니다.
    - 텔레그램에 "✅ 모니터 시작"과 가장 최근 24시간 리포트가 바로 옵니다. 이후로는 자동으로 계속 돌아갑니다.
    - Actions 탭에 "I understand my workflows…" 버튼이 보이면 먼저 눌러서 Actions를 켜세요.
@@ -119,7 +119,7 @@ python3 report.py --print     # 24시간 리포트를 화면에만 출력
 
 | 이름 | 기본값 | 설명 |
 |---|---|---|
-| `MIN_SELL` | 15 | 매도 알림 기준 수량 |
+| `MIN_SELL` | 16 | 매도 알림 기준 수량 |
 | `POLL_SECONDS` | 4 | 확인 간격(초) |
 | `RPC_URL` | https://rpc.anubispace.org | Anubis RPC |
 | `PAIR_ADDRESS` | 0xb49e…3a0f | 감시할 DEX 페어 |
