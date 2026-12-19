@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""ADAO2 24h report (KST 09:00 -> next day 09:00), sent to Telegram.
+"""ADAO2 daily report (KST 00:00 -> 23:59 of the previous day), sent to Telegram.
 
 Usage:
   python3 report.py            # report for the most recent completed window, send
   python3 report.py --print    # print only (no Telegram)
 """
+import bisect
 import datetime
 import sys
 from collections import defaultdict
@@ -13,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 import common as c
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
-REPORT_HOUR = int(c.env("REPORT_HOUR_KST", "9"))
+REPORT_HOUR = int(c.env("REPORT_HOUR_KST", "0"))
+WEEKDAY = "월화수목금토일"
 SPARK = "▁▂▃▄▅▆▇█"
 
 
@@ -46,13 +48,14 @@ def signed(v, d=0):
 
 
 def build(start_ts, end_ts):
-    b0 = c.block_at(start_ts)
-    b1 = c.block_at(end_ts) - 1
-    span = b1 - b0 + 1
-    hour_of = lambda bn: min(23, (bn - b0) * 24 // span)  # noqa: E731
+    # exact block boundaries for every clock hour (bounds[h] = first block of hour h)
+    with ThreadPoolExecutor(6) as ex:
+        bounds = list(ex.map(c.block_at, [start_ts + h * 3600 for h in range(25)]))
+    b0, b1 = bounds[0], bounds[24] - 1
+    hour_of = lambda bn: max(0, min(23, bisect.bisect_right(bounds, bn) - 1))  # noqa: E731
 
-    # --- hourly samples: price + fee ---
-    hb = [b0 + h * span // 24 for h in range(24)] + [b1]
+    # --- hourly samples: price + fee (at the start of each hour, plus the close) ---
+    hb = bounds[:24] + [b1]
     with ThreadPoolExecutor(6) as ex:
         res = list(ex.map(c.reserves, [hex(b) for b in hb]))
         fees = list(ex.map(c.get_fee, [hex(b) for b in hb]))
@@ -131,12 +134,18 @@ def fmt_fee(v):
 
 def render(r):
     s = datetime.datetime.fromtimestamp(r["start"], KST)
-    e = datetime.datetime.fromtimestamp(r["end"], KST)
+    e = datetime.datetime.fromtimestamp(r["end"], KST) - datetime.timedelta(minutes=1)
+    if s.date() == e.date():
+        period = f"{s:%Y-%m-%d} ({WEEKDAY[s.weekday()]}) {s:%H:%M} ~ {e:%H:%M} (KST)"
+    else:
+        period = f"{s:%m/%d %H:%M} ~ {e:%m/%d %H:%M} (KST)"
     p0, p1 = r["prices"][0], r["prices"][-1]
     chg = (p1 / p0 - 1) * 100
     hi, lo = max(r["prices"]), min(r["prices"])
     def when(i):
-        return "시작" if i == 0 else ("마감" if i == len(r["prices"]) - 1 else f"{(REPORT_HOUR + i) % 24:02d}시")
+        if i == len(r["prices"]) - 1:
+            return f"{e:%H:%M} 마감"
+        return f"{(REPORT_HOUR + i) % 24:02d}:00" + (" 시작" if i == 0 else "")
     hi_h = when(r["prices"].index(hi))
     lo_h = when(len(r["prices"]) - 1 - r["prices"][::-1].index(lo))
     arrow = "🔺" if chg > 0 else ("🔻" if chg < 0 else "➖")
@@ -167,8 +176,8 @@ def render(r):
     msr_delta = r["msr_usdt"] - r["msr_usdt0"]
 
     lines = [
-        f"📊 <b>{c.SYMBOL} 24시간 리포트</b>",
-        f"🗓 {s:%m/%d %H:%M} ~ {e:%m/%d %H:%M} (KST)",
+        f"📊 <b>{c.SYMBOL} 일일 리포트</b>",
+        f"🗓 {period}",
         "",
         "💵 <b>가격</b>",
         f"{p0:.3f} → <b>{p1:.3f}</b> USDT  {arrow} {chg:+.2f}%",
@@ -181,7 +190,7 @@ def render(r):
         f"매도  {n(mk['sell_usdt'])} USDT · {n(mk['sell_n'])}건",
         f"순{'매수' if mk_net >= 0 else '매도'}  <b>{signed(mk_net)}</b> USDT",
         f"{c.MIN_SELL:g}개+ 대량매도  <b>{r['big_sells']}건</b>",
-        f"매도 최다 시간  {(REPORT_HOUR + peak_h) % 24:02d}시 ({n(peak_v)} USDT)",
+        f"매도 최다 시간  {(REPORT_HOUR + peak_h) % 24:02d}:00~{(REPORT_HOUR + peak_h) % 24:02d}:59 ({n(peak_v)} USDT)",
         "",
         "🛡 <b>가격 방어</b> (방어 컨트랙트)",
         f"매수  {n(df['buy_usdt'])} USDT · {n(df['buy_n'])}건",

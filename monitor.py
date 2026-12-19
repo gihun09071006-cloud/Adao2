@@ -4,7 +4,7 @@
 1) Large-sell alert: someone sells >= MIN_SELL ADAO2 on the DEX pair
    (amount sold, TXID, seller wallet).
 2) Sell-fee alert: the token's dynamic sell fee changes.
-3) Daily 24h report at 09:00 KST (see report.py).
+3) Daily report at 00:00 KST covering the previous day 00:00~23:59 (see report.py).
 
 Reads the chain directly over JSON-RPC; Python stdlib only.
 """
@@ -87,7 +87,7 @@ def maybe_daily_report(st):
     if not DAILY_REPORT:
         return
     start_ts, end_ts = report.latest_window()
-    key = datetime.datetime.fromtimestamp(end_ts, report.KST).strftime("%Y-%m-%d")
+    key = datetime.datetime.fromtimestamp(start_ts, report.KST).strftime("%Y-%m-%d")  # the day reported
     if st.get("last_report") == key:
         return
     if time.time() < end_ts + 60:  # give the chain a minute past the boundary
@@ -118,7 +118,7 @@ def main():
             f"✅ <b>{c.SYMBOL} 모니터 시작</b>\n\n"
             f"현재 판매수수료: <b>{c.pct(num, den)}</b>\n"
             f"대량매도 알림 기준: {c.MIN_SELL:g} {c.SYMBOL} 이상\n"
-            f"24시간 리포트: 매일 {report.REPORT_HOUR:02d}:00 (KST)"
+            f"일일 리포트: 매일 {report.REPORT_HOUR:02d}:00 (KST, 전날 하루치)"
         )
         if not ok:
             raise SystemExit("❌ 텔레그램 전송 실패: TELEGRAM_CHAT_ID 가 맞는지, 봇에게 먼저 아무 메시지나 보냈는지 확인하세요.")

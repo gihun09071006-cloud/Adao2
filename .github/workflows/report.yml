@@ -1,6 +1,6 @@
-name: ADAO2 24h report (지금 바로 받기)
+name: ADAO2 일일 리포트 (지금 바로 받기)
 
-# 매일 09:00 KST 리포트는 'ADAO2 monitor' 가 자동으로 보냅니다.
+# 매일 00:00 KST (전날 00:00~23:59) 리포트는 'ADAO2 monitor' 가 자동으로 보냅니다.
 # 이 워크플로는 리포트를 지금 바로 한 번 받아보고 싶을 때 수동 실행용입니다.
 on:
   workflow_dispatch: {}
